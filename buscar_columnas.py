@@ -74,22 +74,69 @@ def buscar(conn, modelo, pregunta):
         return cur.fetchall()
 
 
-def responder(conn, modelo, pregunta):
+def buscar_dict(conn, modelo, pregunta):
+    """Devuelve resultados estructurados aplicando el gate fuera de dominio.
+
+    No imprime nada; pensado para reutilizar desde el servidor o cualquier otro
+    llamador. Estructura:
+        {
+            "modo": "natural",
+            "query": pregunta,
+            "indice_vacio": bool,        # True si la BD no devolvio filas
+            "out_of_scope": bool,        # True si sim_top1 < UMBRAL_SIM_TOP1
+            "sim_top1": float,
+            "umbral": float,
+            "resultados": [
+                {"tabla", "columna", "tipo", "descripcion", "sim"}, ...
+            ],
+        }
+    """
     filas = buscar(conn, modelo, pregunta)
     if not filas:
+        return {
+            "modo": "natural",
+            "query": pregunta,
+            "indice_vacio": True,
+            "out_of_scope": False,
+            "sim_top1": 0.0,
+            "umbral": UMBRAL_SIM_TOP1,
+            "resultados": [],
+        }
+
+    sim_top1 = float(filas[0][4])
+    out_of_scope = sim_top1 < UMBRAL_SIM_TOP1
+    resultados = [] if out_of_scope else [
+        {
+            "tabla": tabla,
+            "columna": columna,
+            "tipo": tipo,
+            "descripcion": desc,
+            "sim": float(sim),
+        }
+        for tabla, columna, tipo, desc, sim in filas
+    ]
+    return {
+        "modo": "natural",
+        "query": pregunta,
+        "indice_vacio": False,
+        "out_of_scope": out_of_scope,
+        "sim_top1": sim_top1,
+        "umbral": UMBRAL_SIM_TOP1,
+        "resultados": resultados,
+    }
+
+
+def responder(conn, modelo, pregunta):
+    res = buscar_dict(conn, modelo, pregunta)
+    if res["indice_vacio"]:
         print("  (indice vacio)")
         return
-
-    sim_top1 = filas[0][4]
-
-    # Gate fuera de dominio
-    if sim_top1 < UMBRAL_SIM_TOP1:
+    if res["out_of_scope"]:
         print(f"  No hay informacion suficiente para esta consulta.")
-        print(f"  (mejor coincidencia {sim_top1:.4f} < umbral {UMBRAL_SIM_TOP1})")
+        print(f"  (mejor coincidencia {res['sim_top1']:.4f} < umbral {res['umbral']})")
         return
-
-    for tabla, columna, tipo, desc, sim in filas:
-        print(f"  {tabla}.{columna} ({tipo}) — {desc}  (sim: {sim:.4f})")
+    for r in res["resultados"]:
+        print(f"  {r['tabla']}.{r['columna']} ({r['tipo']}) — {r['descripcion']}  (sim: {r['sim']:.4f})")
 
 
 def main():

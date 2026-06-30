@@ -4,7 +4,7 @@ Genera `pendientes.csv` con descripciones MS_Description sugeridas por IA.
 Flujo (sin argumentos — pulsa Run en PyCharm):
 1. Lee de SQL Server las columnas SIN MS_Description (respeta tablas.txt).
 2. Pide sugerencias al LLM en paralelo (ThreadPoolExecutor), reutilizando
-   descripciones ya conocidas (caché por columna+tipo) y reintentando con
+   descripciones ya conocidas (caché por tabla+columna+tipo) y reintentando con
    espera ante 429.
 3. Guarda incrementalmente en pendientes.csv tras cada chunk.
 4. Si existe tablas_priorizadas.txt, al terminar cada tabla la marca como
@@ -234,7 +234,7 @@ def _llamar_con_retry(manager, tabla, columnas):
 # ------------------------------------------------------------------ Cache
 
 def _construir_cache(filas):
-    """{(columna, tipo): descripcion} con las filas ya rellenas."""
+    """{(tabla, columna, tipo): descripcion} con las filas ya rellenas."""
     cache = {}
     for fila in filas:
         desc = (fila.get('descripcion') or '').strip()
@@ -333,6 +333,7 @@ def _rellenar_con_ia(filas, cabeceras, output):
         print("Todas las descripciones ya están rellenas. Nada que sugerir.")
         return
 
+    t_inicio    = time.perf_counter()
     cache       = _construir_cache(filas)
     cache_lock  = threading.Lock()
     csv_lock    = threading.Lock()
@@ -364,7 +365,7 @@ def _rellenar_con_ia(filas, cabeceras, output):
     else:
         print(f"  Fallback:    (no configurado)")
     print(f"  Cache inicial: {len(cache)} descripciones reutilizables "
-          f"({len(cache)} clave (columna+tipo))")
+          f"(clave tabla+columna+tipo)")
 
     print("  Verificando endpoint principal... ", end='', flush=True)
     cliente_p, modelo_p = manager.get()
@@ -430,6 +431,15 @@ def _rellenar_con_ia(filas, cabeceras, output):
     print(f"Chunks OK: {chunks_ok} · Chunks con error: {chunks_error}")
     if desde_cache_total:
         print(f"Reutilizadas desde cache (sin llamada al LLM): {desde_cache_total}")
+
+    # ----- Instrumentación de tiempo (medir ritmo real por lote) -----
+    elapsed = time.perf_counter() - t_inicio
+    mins = elapsed / 60
+    print(f"\nTiempo total: {elapsed:.1f}s ({mins:.1f} min)")
+    print(f"Procesadas: {len(pendientes_idx)} columnas en {len(por_tabla)} tablas")
+    if mins > 0:
+        print(f"Ritmo: {len(pendientes_idx) / mins:.0f} columnas/min · "
+              f"{len(por_tabla) / mins:.1f} tablas/min")
 
 
 def main():

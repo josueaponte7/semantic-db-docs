@@ -40,6 +40,24 @@ header .stats b { color: #93c5fd; }
 .buscador { margin-top: 8px; width: 100%; padding: 6px 10px; border: 1px solid #475569; border-radius: 4px; background: #0f172a; color: white; font-size: 13px; }
 .buscador::placeholder { color: #64748b; }
 
+.busq-unificado { margin-top: 8px; padding: 8px 10px; background: #0f172a; border: 1px solid #2563a8; border-radius: 4px; }
+.modo-selector { display: flex; gap: 14px; margin-bottom: 6px; font-size: 12px; color: #cbd5e1; }
+.modo-selector label { cursor: pointer; user-select: none; }
+.modo-selector input { margin-right: 4px; vertical-align: middle; }
+#buscador-unificado { margin-top: 0; }
+.busq-estado { font-size: 11px; color: #94a3b8; margin-top: 4px; min-height: 14px; }
+.busq-estado.error { color: #fca5a5; }
+.busq-estado.ok    { color: #86efac; }
+
+.resultados-busqueda { margin-top: 4px; }
+.resultados-busqueda .meta { font-size: 12px; color: #64748b; margin-bottom: 8px; }
+.resultados-busqueda .oos { background: #fef3c7; color: #92400e; padding: 10px 14px; border-radius: 4px; font-size: 13px; }
+.resultados-busqueda table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.resultados-busqueda th { background: #2563a8; color: white; padding: 8px 10px; text-align: left; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; }
+.resultados-busqueda td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+.resultados-busqueda tr { cursor: pointer; }
+.resultados-busqueda tr:hover { background: #f8fafc; }
+
 main { flex: 1; display: grid; grid-template-columns: var(--tablas-w, 280px) 5px 1fr 5px var(--columna-w, 320px); overflow: hidden; }
 main.tablas-oculto    { grid-template-columns: 0 5px 1fr 5px var(--columna-w, 320px); }
 main.columna-oculto   { grid-template-columns: var(--tablas-w, 280px) 5px 1fr 5px 0; }
@@ -147,7 +165,15 @@ aside.panel-columna h3 { margin: 0 0 12px 0; color: #1a2f4e; font-size: 13px; te
       Columnas: <b>__TOTAL_COLS__</b> · <b>__TOTAL_DOCS__</b> documentadas · Cobertura <b>__COBERTURA_PCT__%</b>
     </div>
   </div>
-  <input type="text" id="buscador" class="buscador" placeholder="Buscar tabla...">
+  <input type="text" id="buscador" class="buscador" placeholder="Filtrar lista de tablas (cliente)...">
+  <div class="busq-unificado">
+    <div class="modo-selector">
+      <label><input type="radio" name="modo-busqueda" value="natural" checked> Lenguaje natural</label>
+      <label><input type="radio" name="modo-busqueda" value="campo"> Por tabla/campo</label>
+    </div>
+    <input type="text" id="buscador-unificado" class="buscador" placeholder="Búsqueda global vía servidor (requiere servidor_buscador.py corriendo)...">
+    <div id="busq-estado" class="busq-estado"></div>
+  </div>
   <div class="toggles">
     <button class="toggle-btn activo" id="toggle-tablas">‹ Ocultar tablas</button>
     <button class="toggle-btn activo" id="toggle-columna">Ocultar detalle ›</button>
@@ -466,6 +492,154 @@ function setupSplitter(handle, lado) {
 setupSplitter(splitterLeft,  'izq');
 setupSplitter(splitterRight, 'der');
 aplicarLayout();
+
+// ============ Buscador unificado (servidor: /buscar) ============
+
+const inputUnificado = document.getElementById('buscador-unificado');
+const radiosModo     = document.querySelectorAll('input[name="modo-busqueda"]');
+const estadoBusq     = document.getElementById('busq-estado');
+let busquedaTimer    = null;
+let busquedaSeq      = 0;   // para descartar respuestas tardias fuera de orden
+
+function modoActual() {
+  const r = document.querySelector('input[name="modo-busqueda"]:checked');
+  return r ? r.value : 'natural';
+}
+
+function setEstadoBusq(texto, clase) {
+  estadoBusq.textContent = texto || '';
+  estadoBusq.className = 'busq-estado' + (clase ? ' ' + clase : '');
+}
+
+function restaurarDetallePorDefecto() {
+  if (tablaActiva && DATA.diccionario[tablaActiva]) {
+    seleccionarTabla(tablaActiva);
+  } else {
+    panelDetalle.innerHTML =
+      '<h2>Selecciona una tabla</h2>' +
+      '<div class="resumen">Haz click en una tabla del panel izquierdo, o usa el buscador unificado.</div>';
+  }
+}
+
+async function buscarServidor(query) {
+  const modo = modoActual();
+  const seq  = ++busquedaSeq;
+  setEstadoBusq('Buscando...', '');
+  try {
+    const url = '/buscar?modo=' + encodeURIComponent(modo) +
+                '&q='   + encodeURIComponent(query);
+    const r = await fetch(url);
+    if (seq !== busquedaSeq) return;          // llego una respuesta mas nueva
+    if (!r.ok) {
+      const detalle = await r.text();
+      throw new Error('HTTP ' + r.status + ': ' + detalle);
+    }
+    const data = await r.json();
+    if (seq !== busquedaSeq) return;
+    renderResultadosBusqueda(data);
+  } catch (e) {
+    if (seq !== busquedaSeq) return;
+    setEstadoBusq('Error: ' + e.message + ' (¿esta corriendo servidor_buscador.py?)', 'error');
+  }
+}
+
+function renderResultadosBusqueda(data) {
+  const res = data.resultados || [];
+
+  if (data.indice_vacio) {
+    setEstadoBusq('Indice vacio en Postgres.', 'error');
+    panelDetalle.innerHTML =
+      '<div class="resultados-busqueda">' +
+        '<h2>Sin resultados</h2>' +
+        '<div class="oos">El indice de embeddings esta vacio. Ejecuta <code>generar_embeddings_columnas.py</code>.</div>' +
+      '</div>';
+    return;
+  }
+
+  if (data.out_of_scope) {
+    setEstadoBusq('Sin resultados.', '');
+    panelDetalle.innerHTML =
+      '<div class="resultados-busqueda">' +
+        '<h2>Sin resultados</h2>' +
+        '<div class="oos">' +
+          'No se encontró ninguna columna que coincida con tu búsqueda.<br>' +
+          'Prueba con otras palabras o cambia a <b>"Por tabla/campo"</b>.' +
+        '</div>' +
+      '</div>';
+    return;
+  }
+
+  if (res.length === 0) {
+    setEstadoBusq('0 resultados.', '');
+    panelDetalle.innerHTML =
+      '<div class="resultados-busqueda">' +
+        '<h2>Sin resultados</h2>' +
+        '<div class="meta">Ningun campo coincide con esos terminos.</div>' +
+      '</div>';
+    return;
+  }
+
+  const totalTxt = data.modo === 'campo'
+    ? (data.total + (data.truncado ? ' (mostrando ' + data.max_resultados + ')' : '') + ' coincidencia(s)')
+    : (res.length + ' resultado(s)');
+  setEstadoBusq(totalTxt, 'ok');
+
+  let html =
+    '<div class="resultados-busqueda">' +
+      '<h2>Resultados (' + esc(data.modo) + ')</h2>' +
+      '<div class="meta">' + esc(totalTxt) + '. Click en una fila para abrir la tabla.</div>' +
+      '<table><thead><tr>' +
+        '<th>Tabla</th><th>Columna</th><th>Tipo</th><th>Descripcion</th>' +
+      '</tr></thead><tbody>';
+
+  for (const r of res) {
+    html +=
+      '<tr data-tabla="' + esc(r.tabla) + '" data-columna="' + esc(r.columna) + '">' +
+        '<td class="col-nombre">' + esc(r.tabla)   + '</td>' +
+        '<td class="col-nombre">' + esc(r.columna) + '</td>' +
+        '<td class="col-tipo">'   + esc(r.tipo)    + '</td>' +
+        '<td class="col-desc">'   + esc(r.descripcion || '') + '</td>' +
+      '</tr>';
+  }
+  html += '</tbody></table></div>';
+  panelDetalle.innerHTML = html;
+
+  panelDetalle.querySelectorAll('.resultados-busqueda tbody tr').forEach(tr => {
+    tr.addEventListener('click', () => {
+      const t   = tr.dataset.tabla;
+      const col = tr.dataset.columna;
+      if (!DATA.diccionario[t]) return;
+      seleccionarTabla(t);
+      const cols = DATA.diccionario[t];
+      const idx  = cols.findIndex(c => c.columna === col);
+      if (idx < 0) return;
+      const filaCol = panelDetalle.querySelector('table.columnas tbody tr[data-idx="' + idx + '"]');
+      if (filaCol) {
+        panelDetalle.querySelectorAll('table.columnas tbody tr').forEach(r => r.classList.remove('activa'));
+        filaCol.classList.add('activa');
+        filaCol.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        renderColumna(t, cols[idx]);
+      }
+    });
+  });
+}
+
+inputUnificado.addEventListener('input', e => {
+  clearTimeout(busquedaTimer);
+  const q = e.target.value.trim();
+  if (!q) {
+    busquedaSeq++;                            // cancela respuestas en vuelo
+    setEstadoBusq('', '');
+    restaurarDetallePorDefecto();
+    return;
+  }
+  busquedaTimer = setTimeout(() => buscarServidor(q), 250);
+});
+
+radiosModo.forEach(r => r.addEventListener('change', () => {
+  const q = inputUnificado.value.trim();
+  if (q) buscarServidor(q);
+}));
 
 renderLista();
 </script>
