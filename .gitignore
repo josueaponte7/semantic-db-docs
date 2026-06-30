@@ -1,0 +1,34 @@
+# Credenciales
+.env
+.env.local
+
+# Datos reales de la empresa — NO publicar
+*.csv
+*.json
+sp/
+*.sql
+
+# Entregables y webs generadas (contienen datos)
+*.pdf
+*.html
+muestra_acentos.txt
+
+# Listas de trabajo con nombres de tablas reales
+tablas.txt
+tablas_priorizadas.txt
+
+# Docs internas (revisar antes de publicar: IPs, rutas, usuarios)
+FLUJO_EJECUCION.md
+CLAUDE.md
+guia_lectura_logs.md
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+tablas*.txt
