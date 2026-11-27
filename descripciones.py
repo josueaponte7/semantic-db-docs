@@ -41,15 +41,17 @@ import ia
 CSV_CABECERAS = [
     'schema', 'tabla', 'columna', 'tipo', 'tamano',
     'pk', 'fk', 'relacionada', 'descripcion_actual', 'descripcion',
+    'intentos',
 ]
 
 OUTPUT_DEFAULT        = 'pendientes.csv'
 PRIORIZADAS_PATH      = 'tablas_priorizadas.txt'
 CHUNK_SIZE            = 25     # columnas por llamada al LLM
-MAX_WORKERS           = 5      # chunks en paralelo
+MAX_WORKERS           = 2      # chunks en paralelo
 SLEEP_BETWEEN_SUBMITS = 0.2    # segundos entre lanzamientos al executor
 MAX_RETRIES_429       = 3      # reintentos por chunk ante 429
 WAIT_429_SECS         = 60     # espera entre reintentos
+MAX_INTENTOS          = 3      # tope de intentos LLM por columna (vacías se saltan tras esto)
 
 
 # --------------------------------------------------------------------- CSV I/O
@@ -66,6 +68,7 @@ def _fila_a_csv(row):
         'relacionada':        row.Relacionada,
         'descripcion_actual': row.Descripcion,
         'descripcion':        '',
+        'intentos':           '0',
     }
 
 
@@ -79,11 +82,22 @@ def _guardar_csv(path, filas, cabeceras):
 def _leer_csv(path):
     with open(path, encoding='utf-8-sig', newline='') as f:
         reader = csv.DictReader(f, delimiter=';')
-        cabeceras = reader.fieldnames or []
-        faltan = set(CSV_CABECERAS) - set(cabeceras)
+        cabeceras = list(reader.fieldnames or [])
+        # `intentos` es opcional para compat. con CSVs anteriores al contador.
+        obligatorias = [c for c in CSV_CABECERAS if c != 'intentos']
+        faltan = set(obligatorias) - set(cabeceras)
         if faltan:
             sys.exit(f"ERROR: faltan columnas en {path}: {sorted(faltan)}")
-        return list(reader), cabeceras
+        filas = list(reader)
+        if 'intentos' not in cabeceras:
+            cabeceras.append('intentos')
+            for fila in filas:
+                fila['intentos'] = '0'
+        else:
+            for fila in filas:
+                if not (fila.get('intentos') or '').strip():
+                    fila['intentos'] = '0'
+        return filas, cabeceras
 
 
 def _cargar_o_crear_csv(path, args):
@@ -101,8 +115,8 @@ def _cargar_o_crear_csv(path, args):
                   "para regenerar de cero, borra pendientes.csv)")
             return filas, cabeceras
 
-        tablas_en_csv = {f['tabla'] for f in filas}
-        tablas_nuevas = [t for t in tablas_filtro if t not in tablas_en_csv]
+        tablas_en_csv = {f['tabla'].lower() for f in filas}
+        tablas_nuevas = [t for t in tablas_filtro if t.lower() not in tablas_en_csv]
 
         if not tablas_nuevas:
             print("Todas las tablas de tablas.txt ya están en el CSV — "
@@ -139,7 +153,7 @@ def _cargar_o_crear_csv(path, args):
     print("Conectando a SQL Server...")
     conn = db.conectar()
     print("Buscando columnas sin documentar...")
-    diccionario = db.obtener_diccionario(conn, tablas_filtro, solo_sin_doc=True)
+    diccionario = db.obtener_diccionario(conn, tablas_filtro, solo_sin_doc=False)
     conn.close()
 
     if not diccionario:
@@ -233,6 +247,14 @@ def _llamar_con_retry(manager, tabla, columnas):
 
 # ------------------------------------------------------------------ Cache
 
+def _intentos(fila):
+    """Lee `intentos` como int, tolerando ausencia o valor no numérico."""
+    try:
+        return int((fila.get('intentos') or '0').strip())
+    except (ValueError, AttributeError):
+        return 0
+
+
 def _construir_cache(filas):
     """{(tabla, columna, tipo): descripcion} con las filas ya rellenas."""
     cache = {}
@@ -314,6 +336,8 @@ def _procesar_chunk(tabla, chunk_idx, filas, cache, cache_lock,
                 filas[i]['descripcion'] = sugerida
                 cache[(tabla, col, tipo)] = sugerida
                 llenas += 1
+            else:
+                filas[i]['intentos'] = str(_intentos(filas[i]) + 1)
 
     with csv_lock:
         _guardar_csv(output, filas, cabeceras)
@@ -324,13 +348,22 @@ def _procesar_chunk(tabla, chunk_idx, filas, cache, cache_lock,
 
 # -------------------------------------------------------------- Orquestación
 
-def _rellenar_con_ia(filas, cabeceras, output):
-    pendientes_idx = [
-        i for i, fila in enumerate(filas)
-        if not (fila.get('descripcion') or '').strip()
-    ]
+def _rellenar_con_ia(filas, cabeceras, output, args):
+    pendientes_idx = []
+    saltadas_intentos = 0
+    for i, fila in enumerate(filas):
+        if (fila.get('descripcion') or '').strip():
+            continue
+        if _intentos(fila) >= MAX_INTENTOS:
+            saltadas_intentos += 1
+            continue
+        pendientes_idx.append(i)
+
     if not pendientes_idx:
-        print("Todas las descripciones ya están rellenas. Nada que sugerir.")
+        print("No hay columnas pendientes para pedir al LLM.")
+        if saltadas_intentos:
+            print(f"  ({saltadas_intentos} vacías saltadas por "
+                  f"intentos>={MAX_INTENTOS})")
         return
 
     t_inicio    = time.perf_counter()
@@ -345,6 +378,18 @@ def _rellenar_con_ia(filas, cabeceras, output):
     for i in pendientes_idx:
         por_tabla[filas[i]['tabla']].append(i)
 
+    # Prioridad: si hay tablas.txt, procesar primero esas tablas
+    tablas_prio = db.cargar_tablas(args) or []
+    if tablas_prio:
+        ordenado = {}
+        for t in tablas_prio:
+            if t in por_tabla:
+                ordenado[t] = por_tabla[t]
+        for t, idx in por_tabla.items():
+            if t not in ordenado:
+                ordenado[t] = idx
+        por_tabla = ordenado
+
     trabajos = []  # [(tabla, [indices]), ...]
     for tabla, indices in por_tabla.items():
         for start in range(0, len(indices), CHUNK_SIZE):
@@ -356,6 +401,13 @@ def _rellenar_con_ia(filas, cabeceras, output):
 
     print(f"\nPidiendo sugerencias para {len(pendientes_idx)} columnas "
           f"en {len(por_tabla)} tablas")
+    if saltadas_intentos:
+        print(f"  Saltadas:    {saltadas_intentos} vacías con "
+              f"intentos>={MAX_INTENTOS} (no se reintentan)")
+    if tablas_prio:
+        coincidencias = sum(1 for t in tablas_prio if t in por_tabla)
+        print(f"  Prioridad:   {coincidencias}/{len(tablas_prio)} tablas de "
+              f"tablas.txt con pendientes → procesadas primero")
     print(f"  Chunks:      {len(trabajos)} (chunk size {CHUNK_SIZE})")
     print(f"  Paralelismo: {MAX_WORKERS} workers · sleep {SLEEP_BETWEEN_SUBMITS}s "
           f"entre submits")
@@ -453,7 +505,7 @@ def main():
     filas, cabeceras = _cargar_o_crear_csv(args.output, args)
     if not filas:
         return
-    _rellenar_con_ia(filas, cabeceras, args.output)
+    _rellenar_con_ia(filas, cabeceras, args.output, args)
     print(f"\nListo. Revisa {args.output} y edita lo que haga falta.")
 
 

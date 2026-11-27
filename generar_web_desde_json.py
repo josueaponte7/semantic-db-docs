@@ -203,6 +203,7 @@ aside.panel-columna h3 { margin: 0 0 12px 0; color: #1a2f4e; font-size: 13px; te
 </main>
 <script>
 const DATA = __DATA_JSON__;
+const DESCARTAR = new Set(__DESCARTAR_JSON__.map(s => s.toLowerCase()));
 
 const lista = document.getElementById('lista-tablas');
 const buscador = document.getElementById('buscador');
@@ -210,7 +211,17 @@ const panelDetalle = document.getElementById('panel-detalle');
 const panelColumna = document.getElementById('panel-columna');
 
 const auditByTable = Object.fromEntries(DATA.auditoria.map(a => [a.tabla, a]));
-const tablasOrdenadas = Object.keys(DATA.diccionario).sort();
+const ORDEN_ESTADO = { 'Completa': 0, 'Parcial': 1, 'Sin documentar': 2 };
+const tablasOrdenadas = Object.keys(DATA.diccionario)
+  .filter(t => !DESCARTAR.has(t.toLowerCase()))
+  .sort((a, b) => {
+    const ea = (auditByTable[a] || {}).estado || 'Sin documentar';
+    const eb = (auditByTable[b] || {}).estado || 'Sin documentar';
+    const da = ORDEN_ESTADO[ea] ?? 2;
+    const db = ORDEN_ESTADO[eb] ?? 2;
+    if (da !== db) return da - db;
+    return a.localeCompare(b);
+  });
 let tablaActiva = null;
 let filtroEstado = 'todas';
 
@@ -648,6 +659,13 @@ renderLista();
 """
 
 
+def cargar_descartar(ruta='descartar.txt'):
+    if not os.path.exists(ruta):
+        return set()
+    with open(ruta, encoding='utf-8') as f:
+        return {ln.strip().lower() for ln in f if ln.strip() and not ln.strip().startswith('#')}
+
+
 def main():
     if os.path.exists(ENTRADA_JSON_PREFERIDA):
         entrada = ENTRADA_JSON_PREFERIDA
@@ -667,29 +685,58 @@ def main():
 
     meta = data.get('metadata', {})
 
-    # Contar tablas por estado a partir de la auditoria
+    descartar = cargar_descartar()
+
+    # Podar el universo en origen: las descartadas desaparecen de TODO
+    # (lista, contadores, buscador semántico y modo por campo comen del mismo data filtrado)
+    data['diccionario'] = {
+        t: v for t, v in data.get('diccionario', {}).items()
+        if t.lower() not in descartar
+    }
+    data['auditoria'] = [
+        a for a in data.get('auditoria', [])
+        if a.get('tabla', '').lower() not in descartar
+    ]
+
+    # Contar tablas por estado a partir de la auditoria, excluyendo descartadas
+    # para que el header cuadre con la lista visible del panel izquierdo.
     estados = {'Completa': 0, 'Parcial': 0, 'Sin documentar': 0}
+    total_tablas_visibles = 0
+    total_cols_visibles = 0
+    total_docs_visibles = 0
     for a in data.get('auditoria', []):
+        if a.get('tabla', '').lower() in descartar:
+            continue
         e = a.get('estado', '')
         if e in estados:
             estados[e] += 1
+        total_tablas_visibles += 1
+        total_cols_visibles += a.get('total_cols', 0)
+        total_docs_visibles += a.get('documentadas', 0)
+
+    cobertura_visible = (
+        round(100 * total_docs_visibles / total_cols_visibles, 1)
+        if total_cols_visibles else 0
+    )
 
     fuente = meta.get('fuente_descripciones') or os.path.basename(entrada)
 
     data_json = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
+    descartar_json = json.dumps(sorted(descartar), ensure_ascii=False)
 
     html = (HTML_TEMPLATE
             .replace('__BASE_DATOS__',    str(meta.get('base_datos', '?')))
             .replace('__GENERADO__',      str(meta.get('generado', '?')))
             .replace('__FUENTE__',        str(fuente))
-            .replace('__TOTAL_TABLAS__',  str(meta.get('total_tablas', 0)))
+            .replace('__TOTAL_TABLAS__',  str(total_tablas_visibles))
             .replace('__T_COMPLETAS__',   str(estados['Completa']))
             .replace('__T_PARCIALES__',   str(estados['Parcial']))
             .replace('__T_SIN_DOC__',     str(estados['Sin documentar']))
             .replace('__T_CON_DATOS__',   str(estados['Completa'] + estados['Parcial']))
-            .replace('__TOTAL_COLS__',    str(meta.get('total_cols', 0)))
-            .replace('__TOTAL_DOCS__',    str(meta.get('total_docs', 0)))
-            .replace('__COBERTURA_PCT__', str(meta.get('cobertura_pct', 0)))
+            .replace('__TOTAL_COLS__',    str(total_cols_visibles))
+            .replace('__TOTAL_DOCS__',    str(total_docs_visibles))
+            .replace('__COBERTURA_PCT__', str(cobertura_visible))
+            .replace('__DESCARTAR_JSON__', descartar_json)
             .replace('__DATA_JSON__',     data_json))
 
     with open(SALIDA_HTML, 'w', encoding='utf-8') as f:

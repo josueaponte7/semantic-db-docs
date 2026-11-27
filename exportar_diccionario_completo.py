@@ -86,20 +86,31 @@ def _aplicar_fks_inferidas(dicc_out, reglas):
     """Para cada columna sin FK declarada, intenta matchear una regla.
     Si matchea, marca fk='FK', relacionada=tabla_destino, fk_inferida=true.
     Las reglas 'igual_a' nunca se aplican a la propia tabla destino.
+    Si la regla trae 'tablas' (lista opcional), solo se aplica a columnas de
+    esas tablas (case-insensitive): permite que una misma columna apunte a
+    destinos distintos según la tabla que la usa.
     Devuelve el contador de inferencias aplicadas."""
     if not reglas:
         return 0
+    # Precalcula el filtro de tablas de cada regla (None = todas las tablas).
+    filtros = [
+        {t.lower() for t in r['tablas']} if r.get('tablas') else None
+        for r in reglas
+    ]
     aplicadas = 0
     for tabla, cols in dicc_out.items():
+        tabla_l = tabla.lower()
         for c in cols:
             if c.get('fk'):  # ya tiene FK declarada por la BD, respetar
                 continue
             nombre = c['columna']
-            for regla in reglas:
+            for regla, filtro in zip(reglas, filtros):
                 tipo  = regla.get('tipo', '').lower()
                 patron = regla.get('patron', '')
                 destino = regla.get('tabla_destino')
                 if not patron or not destino:
+                    continue
+                if filtro is not None and tabla_l not in filtro:
                     continue
                 # Match
                 if tipo == 'sufijo':

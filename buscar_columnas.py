@@ -35,10 +35,10 @@ from sentence_transformers import SentenceTransformer
 # ----------------------------------------------------------------- AJUSTABLE
 MODELO  = "intfloat/multilingual-e5-large"
 TABLA   = "diccionario_columnas"
-TOP_K   = 5
+TOP_K   = 20
 # Umbral del gate sobre sim_top1. PROVISIONAL (calibrado con n=8, margen ~0.016).
 # Recalibrar con calibrar_umbral.py al crecer el eval set.
-UMBRAL_SIM_TOP1 = 0.8370
+UMBRAL_SIM_TOP1 = 0.8430
 # ---------------------------------------------------------------------------
 
 

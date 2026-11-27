@@ -34,7 +34,7 @@ import buscar_por_campo
 
 # ----------------------------------------------------------------- AJUSTABLE
 HOST          = "127.0.0.1"
-PORT          = 8000
+PORT          = 8001
 HTML_FILE     = "ersm_diccionario.html"
 CATALOGO_JSON = "ersm_diccionario_completo.json"
 # ---------------------------------------------------------------------------

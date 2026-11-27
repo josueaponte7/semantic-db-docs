@@ -16,11 +16,21 @@ muestra_acentos.txt
 # Listas de trabajo con nombres de tablas reales
 tablas.txt
 tablas_priorizadas.txt
+lista_final_tablas.txt
+descartar.txt
+todas_tablas.txt
+candidatas_*.txt
+revisar_basura.txt
+ambiguas_revisar.txt
+propuesta_reglas.txt
+sufijos_pendientes.txt
 
 # Docs internas (revisar antes de publicar: IPs, rutas, usuarios)
 FLUJO_EJECUCION.md
 CLAUDE.md
+AGENTS.md
 guia_lectura_logs.md
+propuesta_cierre_fks.md
 
 # Python
 __pycache__/
@@ -31,4 +41,9 @@ venv/
 # IDE
 .idea/
 .vscode/
-tablas*.txt
+
+# Copias de seguridad (contienen datos reales)
+*.bak
+*.bak[0-9]
+*.bak_*
+*.csv.bak*
